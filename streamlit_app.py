@@ -73,11 +73,12 @@ html = f"""
 const API_KEY = {json.dumps(api_key.strip())};
 const SETUP = {json.dumps(setup_payload)};
 const USE_CAM = {json.dumps(is_simon)};
-const WS_HOST = "https://googleapis.com";
-const WS_PATH = "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
-const WS_URL = "wss://" + WS_HOST + WS_PATH + "?key=" + encodeURIComponent(API_KEY);
+const WS_URL =
+  "wss://https://googleapis.com" +
+  "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent" +
+  "?key=" + encodeURIComponent(API_KEY);
 
-let ws, micCtx, playCtx, stream, proc, source, camTimer, nextTime = 0, sources = [];
+let ws, micCtx, playCtx, stream, proc, source, camTimer, nextTime = 0, sources = [], ready = false;
 const startBtn = document.getElementById("start");
 const stopBtn = document.getElementById("stop");
 const statusEl = document.getElementById("status");
@@ -129,6 +130,7 @@ function bytesToB64(bytes) {{
 }}
 
 async function stopAll(statusText = "Stopped") {{
+  ready = false;
   clearInterval(camTimer);
   camTimer = null;
   clearPlayback();
@@ -172,6 +174,7 @@ stopBtn.onclick = () => stopAll("Stopped");
 
 startBtn.onclick = async () => {{
   startBtn.disabled = true;
+  ready = false;
   statusEl.textContent = "Connecting...";
 
   try {{
@@ -193,13 +196,18 @@ startBtn.onclick = async () => {{
     ws = new WebSocket(WS_URL);
     ws.onopen = () => {{
       ws.send(JSON.stringify(SETUP));
-      statusEl.textContent = "Live";
+      statusEl.textContent = "Handshaking...";
       stopBtn.disabled = false;
     }};
 
     ws.onmessage = async (ev) => {{
       const raw = ev.data instanceof Blob ? await ev.data.text() : ev.data;
       const msg = JSON.parse(raw);
+      if (msg.setupComplete) {{
+        ready = true;
+        statusEl.textContent = "Live";
+        return;
+      }}
       const sc = msg.serverContent;
       if (!sc) return;
       if (sc.interrupted) clearPlayback();
@@ -221,7 +229,7 @@ startBtn.onclick = async () => {{
     source = micCtx.createMediaStreamSource(stream);
     proc = micCtx.createScriptProcessor(2048, 1, 1);
     proc.onaudioprocess = (ev) => {{
-      if (!ws || ws.readyState !== 1) return;
+      if (!ready || !ws || ws.readyState !== 1) return;
       const pcm = downsampleTo16k(ev.inputBuffer.getChannelData(0), micCtx.sampleRate);
       ws.send(JSON.stringify({{
         realtimeInput: {{
@@ -240,7 +248,7 @@ startBtn.onclick = async () => {{
       canvas.height = 768;
       const ctx = canvas.getContext("2d");
       camTimer = setInterval(() => {{
-        if (!ws || ws.readyState !== 1 || !camEl.videoWidth) return;
+        if (!ready || !ws || ws.readyState !== 1 || !camEl.videoWidth) return;
         ctx.drawImage(camEl, 0, 0, 768, 768);
         const b64 = canvas.toDataURL("image/jpeg", 0.7).split(",")[1];
         ws.send(JSON.stringify({{
