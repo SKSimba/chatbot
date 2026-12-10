@@ -41,18 +41,6 @@ setup_payload = {
         "model": f"models/{MODEL}",
         "generationConfig": {
             "responseModalities": ["AUDIO"],
-            **(
-                {
-                    "speechConfig": {
-                        "voiceConfig": {
-                            "prebuiltVoiceConfig": {"voiceName": "Ludo"}
-                        },
-                        "languageCode": "en-GB",
-                    }
-                }
-                if is_simon
-                else {}
-            ),
         },
         "systemInstruction": {
             "parts": [{"text": SIMON_PROMPT if is_simon else EMMA_PROMPT}]
@@ -68,22 +56,28 @@ html = f"""
   <div style="margin-top:12px">
     <video id="cam" autoplay playsinline muted style="width:240px;display:none;border-radius:8px"></video>
   </div>
+  <pre id="log" style="margin-top:10px;font-size:12px;background:#111;color:#ddd;padding:8px;border-radius:6px;max-height:140px;overflow:auto"></pre>
 </div>
 <script>
 const API_KEY = {json.dumps(api_key.strip())};
 const SETUP = {json.dumps(setup_payload)};
 const USE_CAM = {json.dumps(is_simon)};
 const WS_URL =
-  "wss://https://googleapis.com" +
+  "wss://generativelanguage.googleapis.com/ws/" +
   "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent" +
   "?key=" + encodeURIComponent(API_KEY);
-
 
 let ws, micCtx, playCtx, stream, proc, source, camTimer, nextTime = 0, sources = [], ready = false;
 const startBtn = document.getElementById("start");
 const stopBtn = document.getElementById("stop");
 const statusEl = document.getElementById("status");
 const camEl = document.getElementById("cam");
+const logEl = document.getElementById("log");
+
+function log(line) {{
+  logEl.textContent += line + "\\n";
+  logEl.scrollTop = logEl.scrollHeight;
+}}
 
 function clearPlayback() {{
   for (const s of sources) {{
@@ -176,6 +170,7 @@ stopBtn.onclick = () => stopAll("Stopped");
 startBtn.onclick = async () => {{
   startBtn.disabled = true;
   ready = false;
+  logEl.textContent = "";
   statusEl.textContent = "Connecting...";
 
   try {{
@@ -194,8 +189,10 @@ startBtn.onclick = async () => {{
       video: USE_CAM ? {{ facingMode: "user" }} : false
     }});
 
+    log("connect -> " + WS_URL.split("?")[0]);
     ws = new WebSocket(WS_URL);
     ws.onopen = () => {{
+      log("open -> sending setup for " + SETUP.setup.model);
       ws.send(JSON.stringify(SETUP));
       statusEl.textContent = "Handshaking...";
       stopBtn.disabled = false;
@@ -206,11 +203,15 @@ startBtn.onclick = async () => {{
       const msg = JSON.parse(raw);
       if (msg.setupComplete) {{
         ready = true;
+        log("setupComplete");
         statusEl.textContent = "Live";
         return;
       }}
       const sc = msg.serverContent;
-      if (!sc) return;
+      if (!sc) {{
+        log("msg: " + raw.slice(0, 200));
+        return;
+      }}
       if (sc.interrupted) clearPlayback();
       const parts = sc.modelTurn?.parts || [];
       for (const p of parts) {{
@@ -219,11 +220,12 @@ startBtn.onclick = async () => {{
     }};
 
     ws.onerror = () => {{
-      statusEl.textContent = "WebSocket error";
+      log("ws.onerror");
     }};
 
     ws.onclose = (ev) => {{
       const reason = `Closed (${{ev.code}}${{ev.reason ? ": " + ev.reason : ""}})`;
+      log(reason);
       if (ws) stopAll(reason);
     }};
 
@@ -260,10 +262,11 @@ startBtn.onclick = async () => {{
       }}, 1000);
     }}
   }} catch (err) {{
+    log("catch: " + String(err));
     await stopAll(String(err));
   }}
 }};
 </script>
 """
 
-components.html(html, height=340 if is_simon else 90)
+components.html(html, height=480 if is_simon else 240)
