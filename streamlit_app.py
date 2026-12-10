@@ -1,56 +1,260 @@
+import json
+import os
 import streamlit as st
-from openai import OpenAI
+import streamlit.components.v1 as components
 
-# Show title and description.
-st.title("💬 Chatbot")
-st.write(
-    "This is a simple chatbot that uses OpenAI's GPT-3.5 model to generate responses. "
-    "To use this app, you need to provide an OpenAI API key, which you can get [here](https://platform.openai.com/account/api-keys). "
-    "You can also learn how to build this app step by step by [following our tutorial](https://docs.streamlit.io/develop/tutorials/llms/build-conversational-apps)."
+MODEL = os.getenv("GEMINI_MODEL", "gemini-4-live")
+
+EMMA_PROMPT = "You are Emma, an AI assistant. Be polite and address the user as sir."
+SIMON_PROMPT = (
+    "You are Simon, a digital AI assistant modelled after an English butler. "
+    "Be dryly sarcastic when appropriate, polite, address the user as sir, "
+    "and use the camera feed when relevant."
 )
 
-# Ask user for their OpenAI API key via `st.text_input`.
-# Alternatively, you can store the API key in `./.streamlit/secrets.toml` and access it
-# via `st.secrets`, see https://docs.streamlit.io/develop/concepts/connections/secrets-management
-openai_api_key = st.text_input("OpenAI API Key", type="password")
-if not openai_api_key:
-    st.info("Please add your OpenAI API key to continue.", icon="🗝️")
-else:
+st.set_page_config(page_title="Emma & Simon Live", page_icon="🎙️")
+st.title("Emma & Simon (Live)")
 
-    # Create an OpenAI client.
-    client = OpenAI(api_key=openai_api_key)
+api_key = st.text_input(
+    "Gemini API key",
+    type="password",
+    placeholder="Paste your key from Google AI Studio",
+    help="Stays in your browser session and is not saved on the server.",
+)
+mode = st.radio(
+    "Choose mode",
+    ["chat with emma", "test", "chat with simon"],
+    horizontal=True,
+)
 
-    # Create a session state variable to store the chat messages. This ensures that the
-    # messages persist across reruns.
-    if "messages" not in st.session_state:
-        st.session_state.messages = []
+if mode == "test":
+    st.success("successful")
+    st.stop()
 
-    # Display the existing chat messages via `st.chat_message`.
-    for message in st.session_state.messages:
-        with st.chat_message(message["role"]):
-            st.markdown(message["content"])
+if not api_key.strip():
+    st.info("Enter your Gemini API key, then tap Start below.")
+    st.stop()
 
-    # Create a chat input field to allow the user to enter a message. This will display
-    # automatically at the bottom of the page.
-    if prompt := st.chat_input("What is up?"):
+is_simon = mode == "chat with simon"
+setup_payload = {
+    "setup": {
+        "model": f"models/{MODEL}",
+        "generationConfig": {
+            "responseModalities": ["AUDIO"],
+            **(
+                {
+                    "speechConfig": {
+                        "voiceConfig": {
+                            "prebuiltVoiceConfig": {"voiceName": "Ludo"}
+                        },
+                        "languageCode": "en-GB",
+                    }
+                }
+                if is_simon
+                else {}
+            ),
+        },
+        "systemInstruction": {
+            "parts": [{"text": SIMON_PROMPT if is_simon else EMMA_PROMPT}]
+        },
+    }
+}
 
-        # Store and display the current prompt.
-        st.session_state.messages.append({"role": "user", "content": prompt})
-        with st.chat_message("user"):
-            st.markdown(prompt)
+html = f"""
+<div style="font-family:sans-serif">
+  <button id="start" style="padding:8px 14px">Start</button>
+  <button id="stop" style="padding:8px 14px;margin-left:6px" disabled>Stop</button>
+  <span id="status" style="margin-left:10px">Idle</span>
+  <div style="margin-top:12px">
+    <video id="cam" autoplay playsinline muted style="width:240px;display:none;border-radius:8px"></video>
+  </div>
+</div>
+<script>
+const API_KEY = {json.dumps(api_key.strip())};
+const SETUP = {json.dumps(setup_payload)};
+const USE_CAM = {json.dumps(is_simon)};
+const WS_HOST = "https://googleapis.com";
+const WS_PATH = "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
+const WS_URL = "wss://" + WS_HOST + WS_PATH + "?key=" + encodeURIComponent(API_KEY);
 
-        # Generate a response using the OpenAI API.
-        stream = client.chat.completions.create(
-            model="gpt-3.5-turbo",
-            messages=[
-                {"role": m["role"], "content": m["content"]}
-                for m in st.session_state.messages
-            ],
-            stream=True,
-        )
+let ws, micCtx, playCtx, stream, proc, source, camTimer, nextTime = 0, sources = [];
+const startBtn = document.getElementById("start");
+const stopBtn = document.getElementById("stop");
+const statusEl = document.getElementById("status");
+const camEl = document.getElementById("cam");
 
-        # Stream the response to the chat using `st.write_stream`, then store it in 
-        # session state.
-        with st.chat_message("assistant"):
-            response = st.write_stream(stream)
-        st.session_state.messages.append({"role": "assistant", "content": response})
+function clearPlayback() {{
+  for (const s of sources) {{
+    try {{ s.stop(); }} catch {{}}
+  }}
+  sources = [];
+  nextTime = playCtx ? playCtx.currentTime : 0;
+}}
+
+function playPcm24k(b64) {{
+  if (!playCtx) return;
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const int16 = new Int16Array(bytes.buffer);
+  const float32 = new Float32Array(int16.length);
+  for (let i = 0; i < int16.length; i++) float32[i] = int16[i] / 32768;
+
+  const buf = playCtx.createBuffer(1, float32.length, 24000);
+  buf.copyToChannel(float32, 0);
+  const src = playCtx.createBufferSource();
+  src.buffer = buf;
+  src.connect(playCtx.destination);
+  const startAt = Math.max(playCtx.currentTime, nextTime);
+  src.start(startAt);
+  nextTime = startAt + buf.duration;
+  sources.push(src);
+}}
+
+function downsampleTo16k(input, inRate) {{
+  const ratio = inRate / 16000;
+  const outLen = Math.floor(input.length / ratio);
+  const out = new Int16Array(outLen);
+  for (let i = 0; i < outLen; i++) {{
+    const s = Math.max(-1, Math.min(1, input[Math.floor(i * ratio)]));
+    out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+  }}
+  return new Uint8Array(out.buffer);
+}}
+
+function bytesToB64(bytes) {{
+  let s = "";
+  for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+  return btoa(s);
+}}
+
+async function stopAll(statusText = "Stopped") {{
+  clearInterval(camTimer);
+  camTimer = null;
+  clearPlayback();
+
+  if (proc) {{
+    try {{ proc.disconnect(); }} catch {{}}
+    proc = null;
+  }}
+  if (source) {{
+    try {{ source.disconnect(); }} catch {{}}
+    source = null;
+  }}
+  if (ws) {{
+    const oldWs = ws;
+    ws = null;
+    try {{ oldWs.close(); }} catch {{}}
+  }}
+  if (stream) {{
+    stream.getTracks().forEach(t => t.stop());
+    stream = null;
+  }}
+  if (micCtx) {{
+    const ctx = micCtx;
+    micCtx = null;
+    try {{ await ctx.close(); }} catch {{}}
+  }}
+  if (playCtx) {{
+    const ctx = playCtx;
+    playCtx = null;
+    try {{ await ctx.close(); }} catch {{}}
+  }}
+
+  camEl.srcObject = null;
+  camEl.style.display = "none";
+  startBtn.disabled = false;
+  stopBtn.disabled = true;
+  statusEl.textContent = statusText;
+}}
+
+stopBtn.onclick = () => stopAll("Stopped");
+
+startBtn.onclick = async () => {{
+  startBtn.disabled = true;
+  statusEl.textContent = "Connecting...";
+
+  try {{
+    playCtx = new AudioContext({{ sampleRate: 24000 }});
+    await playCtx.resume();
+    micCtx = new AudioContext();
+    await micCtx.resume();
+    nextTime = playCtx.currentTime;
+
+    stream = await navigator.mediaDevices.getUserMedia({{
+      audio: {{
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true
+      }},
+      video: USE_CAM ? {{ facingMode: "user" }} : false
+    }});
+
+    ws = new WebSocket(WS_URL);
+    ws.onopen = () => {{
+      ws.send(JSON.stringify(SETUP));
+      statusEl.textContent = "Live";
+      stopBtn.disabled = false;
+    }};
+
+    ws.onmessage = async (ev) => {{
+      const raw = ev.data instanceof Blob ? await ev.data.text() : ev.data;
+      const msg = JSON.parse(raw);
+      const sc = msg.serverContent;
+      if (!sc) return;
+      if (sc.interrupted) clearPlayback();
+      const parts = sc.modelTurn?.parts || [];
+      for (const p of parts) {{
+        if (p.inlineData?.data) playPcm24k(p.inlineData.data);
+      }}
+    }};
+
+    ws.onerror = () => {{
+      statusEl.textContent = "WebSocket error";
+    }};
+
+    ws.onclose = (ev) => {{
+      const reason = `Closed (${{ev.code}}${{ev.reason ? ": " + ev.reason : ""}})`;
+      if (ws) stopAll(reason);
+    }};
+
+    source = micCtx.createMediaStreamSource(stream);
+    proc = micCtx.createScriptProcessor(2048, 1, 1);
+    proc.onaudioprocess = (ev) => {{
+      if (!ws || ws.readyState !== 1) return;
+      const pcm = downsampleTo16k(ev.inputBuffer.getChannelData(0), micCtx.sampleRate);
+      ws.send(JSON.stringify({{
+        realtimeInput: {{
+          audio: {{ mimeType: "audio/pcm;rate=16000", data: bytesToB64(pcm) }}
+        }}
+      }}));
+    }};
+    source.connect(proc);
+    proc.connect(micCtx.destination);
+
+    if (USE_CAM) {{
+      camEl.srcObject = stream;
+      camEl.style.display = "block";
+      const canvas = document.createElement("canvas");
+      canvas.width = 768;
+      canvas.height = 768;
+      const ctx = canvas.getContext("2d");
+      camTimer = setInterval(() => {{
+        if (!ws || ws.readyState !== 1 || !camEl.videoWidth) return;
+        ctx.drawImage(camEl, 0, 0, 768, 768);
+        const b64 = canvas.toDataURL("image/jpeg", 0.7).split(",")[1];
+        ws.send(JSON.stringify({{
+          realtimeInput: {{
+            video: {{ mimeType: "image/jpeg", data: b64 }}
+          }}
+        }}));
+      }}, 1000);
+    }}
+  }} catch (err) {{
+    await stopAll(String(err));
+  }}
+}};
+</script>
+"""
+
+components.html(html, height=340 if is_simon else 90)
