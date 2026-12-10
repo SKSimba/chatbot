@@ -78,6 +78,7 @@ const WS_URL =
   "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent" +
   "?key=" + encodeURIComponent(API_KEY);
 
+
 let ws, micCtx, playCtx, stream, proc, source, camTimer, nextTime = 0, sources = [], ready = false;
 const startBtn = document.getElementById("start");
 const stopBtn = document.getElementById("stop");
