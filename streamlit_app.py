@@ -18,7 +18,7 @@ st.title("Emma & Simon (Live)")
 api_key = st.text_input(
     "Gemini API key",
     type="password",
-    placeholder="Paste your key from Google AI Studio",
+    placeholder="PASTE YOUR API KEY",
     help="Stays in your browser session and is not saved on the server.",
 )
 mode = st.radio(
@@ -32,7 +32,7 @@ if mode == "test":
     st.stop()
 
 if not api_key.strip():
-    st.info("Enter your Gemini API key, then tap Start below.")
+    st.info("Enter your api key ,use simon for cam stream and emma for voice chat ")
     st.stop()
 
 is_simon = mode == "chat with simon"
