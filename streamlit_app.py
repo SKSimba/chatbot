@@ -41,12 +41,26 @@ setup_payload = {
         "model": f"models/{MODEL}",
         "generationConfig": {
             "responseModalities": ["AUDIO"],
+            **(
+                {
+                    "speechConfig": {
+                        "voiceConfig": {
+                            "prebuiltVoiceConfig": {
+                                "voiceName": "Ludo"
+                            }
+                        }
+                    }
+                }
+                if is_simon
+                else {}
+            ),
         },
         "systemInstruction": {
             "parts": [{"text": SIMON_PROMPT if is_simon else EMMA_PROMPT}]
         },
     }
 }
+
 
 html = f"""
 <div style="font-family:sans-serif">
